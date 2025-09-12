@@ -13,6 +13,20 @@ redis:
   address: "localhost:6379"
   password: ""
   db: 0 
+  url_duration: 1h 
+  email_code_duration: 5m
+
+# 验证码长度
+rand_num:
+  length: 6
+
+email:
+  password: your_password
+  username: your_username
+  host_address: smtp.mailersend.net
+  host_port: your_emailsend_port
+  subject: "A test mail from urlShortener"
+  test_mail: your_emailaddr
 
 server: 
   addr: ":8080"
@@ -26,3 +40,10 @@ app:
 
 shortcode:
   length: 6
+
+logger:
+  level: info
+
+jwt:
+  secret: "mycompletedsecretkey"
+  expiration: 24h

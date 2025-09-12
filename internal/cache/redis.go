@@ -2,18 +2,21 @@ package cache
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/QMEOWQ/urlShortener/config"
-	"github.com/QMEOWQ/urlShortener/internal/repo"
+	"github.com/QMEOWQ/urlShortener/internal/model"
 	"github.com/redis/go-redis/v9"
 )
+
+const urlPrefix = "url:"
 
 // SetURL(ctx context.Context, url repo.Url) error
 
 type RedisCache struct {
-	client *redis.Client
+	client            *redis.Client
+	urlDuration       time.Duration
+	emailCodeDuration time.Duration
 }
 
 func NewRedisCache(cfg config.RedisConfig) (*RedisCache, error) {
@@ -27,37 +30,44 @@ func NewRedisCache(cfg config.RedisConfig) (*RedisCache, error) {
 		return nil, err
 	}
 
-	return &RedisCache{client: client}, nil
+	return &RedisCache{
+		client:            client,
+		urlDuration:       cfg.UrlDuration,
+		emailCodeDuration: cfg.EmailCodeDuration,
+	}, nil
 }
 
-func (c *RedisCache) SetURL(ctx context.Context, url repo.Url) error {
-	data, err := json.Marshal(url)
-	if err != nil {
-		return err
-	}
-
-	if err := c.client.Set(ctx, url.ShortCode, data, time.Until(url.ExpiredAt)).Err(); err != nil {
+func (c *RedisCache) SetURL(ctx context.Context, url model.URL) error {
+	if err := c.client.Set(ctx, urlPrefix+url.ShortCode, url, c.urlDuration).Err(); err != nil {
 		return err
 	}
 
 	return nil
 }
 
-func (c *RedisCache) GetURL(ctx context.Context, shortCode string) (*repo.Url, error) {
-	data, err := c.client.Get(ctx, shortCode).Bytes()
-	if err == redis.Nil {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
+func (c *RedisCache) GetURL(ctx context.Context, shortCode string) (originalURL string, err error) {
+	originalURL = c.client.Get(ctx, urlPrefix+shortCode).Val()
 
-	var url repo.Url
-	if err := json.Unmarshal(data, &url); err != nil {
-		return nil, err
-	}
+	return originalURL, nil
 
-	return &url, nil
+	// data, err := c.client.Get(ctx, shortCode).Bytes()
+	// if err == redis.Nil {
+	// 	return nil, nil
+	// }
+	// if err != nil {
+	// 	return nil, err
+	// }
+
+	// var url repo.Url
+	// if err := json.Unmarshal(data, &url); err != nil {
+	// 	return nil, err
+	// }
+
+	// return &url, nil
+}
+
+func (c *RedisCache) DelURL(ctx context.Context, shortCode string) error {
+	return c.client.Del(ctx, urlPrefix+shortCode).Err()
 }
 
 func (c *RedisCache) Close() error {

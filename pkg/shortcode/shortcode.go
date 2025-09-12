@@ -1,6 +1,10 @@
 package shortcode
 
-import "math/rand"
+import (
+	"math/rand"
+
+	"github.com/QMEOWQ/urlShortener/config"
+)
 
 // GenerateShortCode() string
 
@@ -10,9 +14,9 @@ type ShortCode struct {
 
 const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
-func NewShortCode(length int) *ShortCode {
+func NewShortCode(cfg config.ShortCodeConfig) *ShortCode {
 	return &ShortCode{
-		length: length,
+		length: cfg.Length,
 	}
 }
 

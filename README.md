@@ -150,7 +150,7 @@ sqlc 所需命令及流程
 
 migrate create -ext=sql -dir=./database/migrate -seq init_schema
 
-make migrate up
+make migrate_up
 
 sqlc init
 
@@ -178,3 +178,277 @@ go run main.go
 ```
 
 ![alt text](image.png)
+
+结构图：
+
+系统架构图：
+
+```mermaid
+graph TB
+    subgraph "Frontend Layer"
+        FE[React Frontend]
+    end
+
+    subgraph "API Layer"
+        Router[Echo Router]
+        MW[Middleware]
+        URLHandler[URL Handler]
+        UserHandler[User Handler]
+    end
+
+    subgraph "Service Layer"
+        URLService[URL Service]
+        UserService[User Service]
+    end
+
+    subgraph "Repository Layer"
+        DB[(PostgreSQL)]
+        Redis[(Redis Cache)]
+    end
+
+    subgraph "External Services"
+        Email[Email Sender]
+    end
+
+    subgraph "Utilities"
+        JWT[JWT Token]
+        Hash[Password Hash]
+        ShortCode[Short Code Generator]
+        Validator[Custom Validator]
+        Logger[Logger]
+    end
+
+    FE --> Router
+    Router --> MW
+    MW --> URLHandler
+    MW --> UserHandler
+    URLHandler --> URLService
+    UserHandler --> UserService
+    URLService --> DB
+    URLService --> Redis
+    UserService --> DB
+    UserService --> Redis
+    UserService --> Email
+    UserService --> JWT
+    UserService --> Hash
+    URLService --> ShortCode
+    Router --> Validator
+    Router --> Logger
+```
+
+url 短链接核心流程：
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Router
+    participant URLHandler
+    participant URLService
+    participant ShortCode
+    participant DB
+    participant Redis
+
+    Client->>Router: POST /api/urls (原始URL)
+    Router->>URLHandler: CreateURL()
+    URLHandler->>URLService: CreateURL()
+    URLService->>ShortCode: Generate()
+    ShortCode-->>URLService: 短码
+    URLService->>DB: 保存URL映射
+    URLService->>Redis: 缓存URL映射
+    URLService-->>URLHandler: URL对象
+    URLHandler-->>Router: JSON响应
+    Router-->>Client: 短链接URL
+
+    Note over Client,Redis: 访问短链接流程
+    Client->>Router: GET /:shortCode
+    Router->>URLHandler: RedirectURL()
+    URLHandler->>URLService: GetURL()
+    URLService->>Redis: 查询缓存
+    alt 缓存命中
+        Redis-->>URLService: URL数据
+    else 缓存未命中
+        URLService->>DB: 查询数据库
+        DB-->>URLService: URL数据
+        URLService->>Redis: 更新缓存
+    end
+    URLService-->>URLHandler: 原始URL
+    URLHandler-->>Router: 重定向响应
+    Router-->>Client: 302重定向
+```
+
+用户认证流程
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Router
+    participant UserHandler
+    participant UserService
+    participant Hash
+    participant JWT
+    participant Email
+    participant DB
+    participant Redis
+
+    Note over Client,Redis: 用户注册流程
+    Client->>Router: POST /api/users/register
+    Router->>UserHandler: Register()
+    UserHandler->>UserService: Register()
+    UserService->>Hash: HashPassword()
+    Hash-->>UserService: 加密密码
+    UserService->>Email: SendVerificationCode()
+    Email-->>UserService: 发送成功
+    UserService->>Redis: 存储验证码
+    UserService->>DB: 保存用户信息
+    UserService-->>UserHandler: 注册结果
+    UserHandler-->>Router: JSON响应
+    Router-->>Client: 注册成功
+
+    Note over Client,Redis: 用户登录流程
+    Client->>Router: POST /api/users/login
+    Router->>UserHandler: Login()
+    UserHandler->>UserService: Login()
+    UserService->>DB: 查询用户
+    UserService->>Hash: VerifyPassword()
+    Hash-->>UserService: 验证结果
+    UserService->>JWT: GenerateToken()
+    JWT-->>UserService: JWT Token
+    UserService-->>UserHandler: 登录结果
+    UserHandler-->>Router: JSON响应
+    Router-->>Client: JWT Token
+```
+
+组件依赖关系图：
+
+```mermaid
+graph LR
+    subgraph "Application Layer"
+        App[Application]
+        Echo[Echo Server]
+        Router[Router]
+    end
+
+    subgraph "Handler Layer"
+        URLHandler[URL Handler]
+        UserHandler[User Handler]
+    end
+
+    subgraph "Service Layer"
+        URLService[URL Service]
+        UserService[User Service]
+    end
+
+    subgraph "Repository Layer"
+        DBRepo[Database Repository]
+        CacheRepo[Cache Repository]
+    end
+
+    subgraph "Infrastructure"
+        Config[Config]
+        DB[(Database)]
+        Redis[(Redis)]
+        Email[Email Service]
+    end
+
+    subgraph "Utilities"
+        JWT[JWT]
+        Hash[Hasher]
+        ShortCode[ShortCode]
+        Validator[Validator]
+        Logger[Logger]
+    end
+
+    App --> Echo
+    App --> Router
+    App --> Config
+    Router --> URLHandler
+    Router --> UserHandler
+    URLHandler --> URLService
+    UserHandler --> UserService
+    URLService --> DBRepo
+    URLService --> CacheRepo
+    URLService --> ShortCode
+    UserService --> DBRepo
+    UserService --> CacheRepo
+    UserService --> JWT
+    UserService --> Hash
+    UserService --> Email
+    DBRepo --> DB
+    CacheRepo --> Redis
+    Echo --> Validator
+    Echo --> Logger
+```
+
+数据流图：
+
+```mermaid
+flowchart TD
+    A[HTTP请求] --> B{路由匹配}
+    B -->|URL相关| C[URL Handler]
+    B -->|用户相关| D[User Handler]
+
+    C --> E[URL Service]
+    D --> F[User Service]
+
+    E --> G{操作类型}
+    G -->|创建| H[生成短码]
+    G -->|查询| I[缓存查询]
+    G -->|统计| J[更新访问量]
+
+    F --> K{操作类型}
+    K -->|注册| L[密码加密]
+    K -->|登录| M[密码验证]
+    K -->|验证| N[邮件发送]
+
+    H --> O[数据库存储]
+    I --> P{缓存命中?}
+    P -->|是| Q[返回结果]
+    P -->|否| R[数据库查询]
+    R --> S[更新缓存]
+    S --> Q
+
+    L --> T[用户创建]
+    M --> U[JWT生成]
+    N --> V[验证码存储]
+
+    O --> Q
+    T --> Q
+    U --> Q
+    V --> Q
+    J --> Q
+
+    Q --> W[HTTP响应]
+```
+
+中间件执行过程：
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Logger
+    participant JWT
+    participant Handler
+    participant Service
+
+    Client->>Logger: HTTP请求
+    Logger->>Logger: 记录请求日志
+    Logger->>JWT: 继续处理
+
+    alt 需要认证的路由
+        JWT->>JWT: 验证Token
+        alt Token有效
+            JWT->>Handler: 继续处理
+        else Token无效
+            JWT-->>Client: 401 Unauthorized
+        end
+    else 公开路由
+        JWT->>Handler: 直接处理
+    end
+
+    Handler->>Service: 业务逻辑处理
+    Service-->>Handler: 处理结果
+    Handler-->>JWT: 响应
+    JWT-->>Logger: 响应
+    Logger->>Logger: 记录响应日志
+    Logger-->>Client: HTTP响应
+```

@@ -29,7 +29,6 @@ migrate_up:
 # 	migrate -database $(databaseURL) -path ./database/migrate up
 # 	migrate -database "postgres://urltest:password@localhost:5432/urldb?sslmode=disable" -path ./database/migrate up
 
-
 migrate_drop:
 	migrate -path="./database/migrate" -database=${databaseURL} drop -f
 # 	migrate -database $(databaseURL) -path ./database/migrate drop -f

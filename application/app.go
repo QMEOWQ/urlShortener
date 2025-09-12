@@ -3,8 +3,6 @@ package application
 import (
 	"context"
 	"database/sql"
-	"fmt"
-	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -15,105 +13,148 @@ import (
 	"github.com/QMEOWQ/urlShortener/internal/api"
 	"github.com/QMEOWQ/urlShortener/internal/cache"
 	"github.com/QMEOWQ/urlShortener/internal/service"
+	"github.com/QMEOWQ/urlShortener/pkg/emailsender"
+	"github.com/QMEOWQ/urlShortener/pkg/hasher"
+	"github.com/QMEOWQ/urlShortener/pkg/jwt"
+	"github.com/QMEOWQ/urlShortener/pkg/logger"
+	"github.com/QMEOWQ/urlShortener/pkg/randnum"
 	"github.com/QMEOWQ/urlShortener/pkg/shortcode"
 	"github.com/QMEOWQ/urlShortener/pkg/validator"
 	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
 )
 
 type Application struct {
-	e                  *echo.Echo
-	db                 *sql.DB
-	redisClient        *cache.RedisCache
-	urlService         *service.URLService
-	urlHandler         *api.URLHandler
-	cfg                *config.Config
-	shortCodeGenerator *shortcode.ShortCode
+	e           *echo.Echo
+	db          *sql.DB
+	redisClient *cache.RedisCache
+	urlService  *service.URLService
+	urlHandler  *api.URLHandler
+	userHandler *api.UserHandler
+	cfg         *config.Config
+	// shortCodeGenerator *shortcode.ShortCode
+	jwt *jwt.JWT
 }
 
-func (a *Application) Init(filePath string) error {
-	cfg, err := config.LoadConfig(filePath)
+func InitApp(filePath string) (*Application, error) {
+	// Load config
+	cfg, err := config.NewConfig(filePath)
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
+		return nil, err
 	}
-	a.cfg = cfg
 
+	// init logger
+	logger.InitLogger(cfg.Logger)
+
+	// init db
 	db, err := database.NewDB(cfg.Database)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	a.db = db
 
+	// init redis
 	redisClient, err := cache.NewRedisCache(cfg.Redis)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	a.redisClient = redisClient
-	a.shortCodeGenerator = shortcode.NewShortCode(cfg.ShortCode.Length)
 
-	a.urlService = service.NewURLService(db, a.shortCodeGenerator, cfg.App.DefaultDuration, redisClient, cfg.App.BaseURL)
+	// init pkg
+	emailSender, err := emailsender.NewEmailSender(cfg.Email)
+	if err != nil {
+		return nil, err
+	}
 
-	a.urlHandler = api.NewURLHandler(a.urlService)
+	passwordHash := hasher.NewPasswordHash()
 
-	e := echo.New()
-	e.Server.WriteTimeout = cfg.Server.WriteTimeout
-	e.Server.ReadTimeout = cfg.Server.ReadTimeout
-	e.Use(middleware.Logger())
-	e.Use(middleware.Recover())
-	e.Use(middleware.CORS())
+	jwt := jwt.NewJWT(cfg.JWT)
 
-	e.POST("/api/url", a.urlHandler.CreateURL)
-	e.GET("/:code", a.urlHandler.RedirectURL)
-	e.Validator = validator.NewCustomValidator()
-	a.e = e
+	randNum := randnum.NewRandNum(cfg.RandNum)
 
-	return nil
+	shortCode := shortcode.NewShortCode(cfg.ShortCode)
+
+	customValidator := validator.NewCustomValidator()
+
+	// init service
+	urlService := service.NewURLService(db, shortCode, redisClient, cfg.App)
+	userService := service.NewUserService(db, passwordHash, jwt, redisClient, emailSender, randNum)
+
+	// init handler
+	urlHandler := api.NewURLHandler(urlService)
+	userHandler := api.NewUserHandler(userService)
+
+	// init echo
+	e := NewEcho(cfg.Server, customValidator)
+
+	a := &Application{
+		e:           e,
+		db:          db,
+		redisClient: redisClient,
+		urlService:  urlService,
+		urlHandler:  urlHandler,
+		userHandler: userHandler,
+		cfg:         cfg,
+		jwt:         jwt,
+	}
+
+	a.initRouter()
+	return a, nil
+
+	// e.Server.WriteTimeout = cfg.Server.WriteTimeout
+	// e.Server.ReadTimeout = cfg.Server.ReadTimeout
+	// e.Use(middleware.Logger())
+	// e.Use(middleware.Recover())
+	// e.Use(middleware.CORS())
+
+	// e.POST("/api/url", a.urlHandler.CreateURL)
+	// e.GET("/:code", a.urlHandler.RedirectURL)
+	// e.Validator = validator.NewCustomValidator()
+	// a.e = e
 }
 
-func (a *Application) Run() {
-	go a.startServer()
-	go a.cleanUp()
+func (a *Application) Start() {
+	go a.syncViews2DB()
+
+	go func() {
+		if err := a.e.Start(a.cfg.Server.Addr); err != nil {
+			logger.Fatal(err.Error())
+		}
+	}()
+
+	// Wait for interrupt signal to gracefully shutdown the server with
 	a.shutdown()
 }
 
-func (a *Application) startServer() {
-	if err := a.e.Start(a.cfg.Server.Addr); err != nil {
-		log.Println(err)
-	}
-}
-
-func (a *Application) cleanUp() {
-	ticker := time.NewTicker(a.cfg.App.CleanupInterval)
+func (a *Application) syncViews2DB() {
+	ticker := time.NewTicker(a.cfg.App.SyncViewDuration)
 	defer ticker.Stop()
 
-	for _ = range ticker.C {
-		if err := a.urlService.DeleteURL(context.Background()); err != nil {
-			log.Println(err)
-		}
+	for range ticker.C {
+		func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+
+			if err := a.urlService.SyncViews2DB(ctx); err != nil {
+				logger.Error(err.Error())
+			}
+		}()
 	}
 }
 
+// gracefully shutdown the server
 func (a *Application) shutdown() {
+	defer func() {
+		if err := a.db.Close(); err != nil {
+			logger.Error(err.Error())
+		}
+	}()
+
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
-
-	defer func() {
-		if err := a.db.Close(); err != nil {
-			log.Println(err)
-		}
-	}()
-
-	defer func() {
-		if err := a.redisClient.Close(); err != nil {
-			log.Println(err)
-		}
-	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	if err := a.e.Shutdown(ctx); err != nil {
-		log.Println(err)
+		logger.Error(err.Error())
 	}
 }
