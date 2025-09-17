@@ -177,7 +177,7 @@ go run main.go
 【注】：Headers 中 Content-Type 默认设置为 text/plain, 这会导致 send 请求失败，需要设置为 application/json
 ```
 
-![alt text](image.png)
+![alt text](postman-test.png)
 
 结构图：
 
